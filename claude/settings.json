@@ -190,7 +190,8 @@
     "warp@claude-code-warp": true,
     "watch@claude-video": true,
     "mattpocock-skills@claude-plugins-official": true,
-    "replay-theater@claude-code-playground-mods": true
+    "replay-theater@claude-code-playground-mods": true,
+    "helios@dotfiles": true
   },
   "extraKnownMarketplaces": {
     "claude-code-playground-mods": {
@@ -215,6 +216,12 @@
       "source": {
         "source": "github",
         "repo": "bradautomates/claude-video"
+      }
+    },
+    "dotfiles": {
+      "source": {
+        "source": "directory",
+        "path": "/Users/frederikbarbre/.dotfiles"
       }
     }
   },

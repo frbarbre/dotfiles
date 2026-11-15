@@ -1,0 +1,12 @@
+{
+  "name": "dotfiles",
+  "owner": { "name": "frbarbre" },
+  "description": "Claude Code plugins shared by every machine: the Macs through ~/.dotfiles, helios through helios-iac's own checkout.",
+  "plugins": [
+    {
+      "name": "helios",
+      "source": "./claude/plugins/helios",
+      "description": "MCP servers for the Helios homelab: Backstage's catalog and scaffolder."
+    }
+  ]
+}

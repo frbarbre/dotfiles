@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "backstage": {
+      "type": "http",
+      "url": "https://backstage.tail40f927.ts.net/api/mcp-actions/v1/scaffolder",
+      "headersHelper": "${CLAUDE_PLUGIN_ROOT}/bin/backstage-headers"
+    }
+  }
+}

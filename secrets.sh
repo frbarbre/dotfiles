@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Everything on a new Mac that needs a secret, behind one Bitwarden unlock.
-#   ./secrets.sh save      store this Mac's GitHub login and Linear repo path in Bitwarden
-#   ./secrets.sh restore   log in to GitHub, write ~/.linear/default-repo, join Tailscale,
-#                          restore Raycast and Orca
+#   ./secrets.sh save      store this Mac's GitHub login, Linear repo path and Backstage MCP token
+#                          in Bitwarden
+#   ./secrets.sh restore   log in to GitHub, write ~/.linear/default-repo and the Backstage MCP
+#                          token, join Tailscale, restore Raycast and Orca
 set -euo pipefail
 DOT="$(cd "$(dirname "$0")" && pwd)"
 . "$DOT/lib/bw.sh"
@@ -10,6 +11,9 @@ DOT="$(cd "$(dirname "$0")" && pwd)"
 GH_ITEM="GitHub CLI Token"
 LINEAR_ITEM="Linear Default Repo"
 TAILSCALE_ITEM="Tailscale Auth Key"
+BACKSTAGE_ITEM="Backstage MCP Token"
+# Read by the helios plugin's headersHelper (claude/plugins/helios/bin/backstage-headers).
+BACKSTAGE_TOKEN_FILE="$HOME/.config/helios/backstage-mcp-token"
 
 # Create or overwrite a login item's password, or a secure note's notes.
 # The secret comes in on stdin so it never shows up in the process list.
@@ -43,6 +47,9 @@ save() {
   if [ -s "$HOME/.linear/default-repo" ]; then
     bw_put "$LINEAR_ITEM" notes < "$HOME/.linear/default-repo"
   fi
+  if [ -s "$BACKSTAGE_TOKEN_FILE" ]; then
+    bw_put "$BACKSTAGE_ITEM" password < "$BACKSTAGE_TOKEN_FILE"
+  fi
 }
 
 restore() {
@@ -64,6 +71,15 @@ restore() {
     echo "wrote ~/.linear/default-repo"
   else
     echo "!! No \"$LINEAR_ITEM\" in Bitwarden: put the work repo's path in ~/.linear/default-repo"
+  fi
+
+  id="$(bw_item_id "$BACKSTAGE_ITEM")"
+  if [ -n "$id" ]; then
+    mkdir -p "$(dirname "$BACKSTAGE_TOKEN_FILE")"
+    (umask 077 && bw get password "$id" > "$BACKSTAGE_TOKEN_FILE")
+    echo "wrote $BACKSTAGE_TOKEN_FILE"
+  else
+    echo "!! No \"$BACKSTAGE_ITEM\" in Bitwarden: run ./secrets.sh save on a Mac that has $BACKSTAGE_TOKEN_FILE"
   fi
 
   id="$(bw_item_id "$TAILSCALE_ITEM")"

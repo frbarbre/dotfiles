@@ -1,0 +1,11 @@
+#!/bin/sh
+# Prints the Authorization header for Backstage's MCP server. The token is the static MCP_TOKEN
+# external access token, kept out of this public repo in a file each machine writes for itself:
+# the Macs through `secrets.sh restore`, helios and artemis through helios-iac (from Bitwarden).
+f="${XDG_CONFIG_HOME:-$HOME/.config}/helios/backstage-mcp-token"
+if [ -r "$f" ]; then
+  printf '{"Authorization":"Bearer %s"}\n' "$(tr -d '\r\n' < "$f")"
+else
+  echo "backstage-headers: no token at $f" >&2
+  echo '{}'
+fi

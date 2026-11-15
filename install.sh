@@ -51,10 +51,10 @@ export PATH="$HOME/.local/bin:$PATH"
 # rbackend's file syncs resume after a reboot only if the daemon starts at login
 mutagen daemon register || true
 
-for m in warpdotdev/claude-code-warp DietrichGebert/ponytail bradautomates/claude-video; do
+for m in "$DOT" warpdotdev/claude-code-warp DietrichGebert/ponytail bradautomates/claude-video; do
   claude plugin marketplace add "$m" || true
 done
-for p in warp@claude-code-warp watch@claude-video mattpocock-skills@claude-plugins-official; do
+for p in helios@dotfiles warp@claude-code-warp watch@claude-video mattpocock-skills@claude-plugins-official; do
   claude plugin install "$p" || true
 done
 

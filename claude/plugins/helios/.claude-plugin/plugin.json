@@ -1,0 +1,6 @@
+{
+  "name": "helios",
+  "version": "1.0.0",
+  "description": "MCP servers for the Helios homelab: Backstage's catalog and scaffolder.",
+  "author": { "name": "frbarbre" }
+}
