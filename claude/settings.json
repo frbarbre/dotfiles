@@ -4,7 +4,10 @@
       "Bash(git commit:*)",
       "Bash(git -C * commit:*)",
       "Bash(git push:*)",
-      "Bash(git -C * push:*)"
+      "Bash(git -C * push:*)",
+      "Bash(brew install rcodesign)",
+      "Bash(rcodesign:*)",
+      "Read(~/.config/icarus/signing/**)"
     ],
     "defaultMode": "auto"
   },
@@ -192,7 +195,8 @@
     "watch@claude-video": true,
     "mattpocock-skills@claude-plugins-official": true,
     "replay-theater@claude-code-playground-mods": true,
-    "helios@dotfiles": true
+    "helios@dotfiles": true,
+    "figma@claude-plugins-official": true
   },
   "extraKnownMarketplaces": {
     "claude-code-playground-mods": {
@@ -230,5 +234,12 @@
   "skipDangerousModePermissionPrompt": true,
   "theme": "auto",
   "remoteControlAtStartup": true,
-  "agentPushNotifEnabled": true
+  "agentPushNotifEnabled": true,
+  "autoMode": {
+    "allow": [
+      "$defaults",
+      "Creating and pushing a version tag (vX.Y.Z) to the frbarbre/icarus repository to start its release workflow: the user has approved Claude releasing Icarus this way.",
+      "Installing rcodesign and signing Icarus release builds with the user's own key in ~/.config/icarus/signing (icarus.p12 and p12.pass), including listing that folder and running scripts/release/bundle-mac.sh: the user created this key for Claude to sign Icarus releases."
+    ]
+  }
 }
