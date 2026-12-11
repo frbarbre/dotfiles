@@ -43,6 +43,8 @@ brew bundle --file="$DOT/Brewfile" || echo "!! Some Brewfile entries failed, see
 "$DOT/link.sh"
 eval "$(/opt/homebrew/bin/brew shellenv)"
 mise install --yes
+# Projects pin moon, node and pnpm with proto; .zshrc already puts it on PATH
+[ -x "$HOME/.proto/bin/proto" ] || bash <(curl -fsSL https://moonrepo.dev/install/proto.sh) --no-modify-profile --no-modify-path
 "$DOT/macos.sh"
 
 # Claude Code's native installer, not the Homebrew cask: it updates itself, the cask lags a week

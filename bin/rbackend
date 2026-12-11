@@ -4,25 +4,41 @@ set -euo pipefail
 REMOTE="${RBACKEND_HOST:-artemis}"
 UP_CMD="${RBACKEND_UP_CMD:-mise run backend-up}"
 DOWN_CMD="${RBACKEND_DOWN_CMD:-mise run backend-down}"
+# Local ports that the backend on $REMOTE calls back into (frontend, render preview,
+# Spotlight), read from the worktree's fnox.local.toml.
+REVERSE_VARS="${RBACKEND_REVERSE_VARS:-FRONTEND_PORT PREVIEW_PORT SPOTLIGHT_PORT INSIGHTS_PORT}"
 STATE="$HOME/.local/state/rbackend"
 # Folders on the remote that rbackend created, so it never syncs into or deletes anything else.
 OWNED=".local/state/rbackend/owned"
+FORWARDER="$(dirname "$(realpath "$0")")/../lib/rbackend-forward.py"
+FORWARD_LABEL="com.frbarbre.rbackend-forward"
+REVERSE_LABEL="com.frbarbre.rbackend-reverse"
 
 usage() {
   cat >&2 <<EOF
-usage: rbackend up|down|status|tunnel
+usage: rbackend up|down|status|forward
        rbackend archive [command...]
+       rbackend run '<shell command>'
+       rbackend precommit
 
 Run this worktree's Docker Compose backend on $REMOTE while you work locally.
   up       sync the worktree to $REMOTE, run '$UP_CMD' against $REMOTE's Docker,
            then forward every published port to localhost
-  down     run '$DOWN_CMD', close the tunnels and stop syncing
-  status   show the sync, the tunnels and the running containers
-  tunnel   reopen the tunnels, e.g. after sleep
-  archive  close the tunnels, stop syncing, run the given command against $REMOTE's
+  down     stop forwarding, run '$DOWN_CMD' and stop syncing
+  status   show the sync, the forwards and the ports published on $REMOTE
+  forward  re-read the published ports, e.g. after restarting the backend
+  archive  stop forwarding and syncing, run the given command against $REMOTE's
            Docker, then delete this worktree's copy on $REMOTE
+  run      sync the worktree and its git state (HEAD and the staged changes) to
+           $REMOTE, install its tools there, then run the command in $REMOTE's copy,
+           one heavy job at a time; the exit code is the command's
+  precommit  'run' the pre-commit hook on $REMOTE, then stage here what it fixed
 
-Override with RBACKEND_HOST, RBACKEND_UP_CMD and RBACKEND_DOWN_CMD.
+Forwards are served by a launchd agent on each Mac over Tailscale, so they survive
+sleep and reboots: localhost:PORT here reaches $REMOTE:PORT, and the ports named by
+$REVERSE_VARS on $REMOTE reach this Mac.
+
+Override with RBACKEND_HOST, RBACKEND_UP_CMD, RBACKEND_DOWN_CMD and RBACKEND_REVERSE_VARS.
 EOF
   exit 1
 }
@@ -30,8 +46,6 @@ EOF
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "rbackend: not inside a git worktree" >&2; exit 1; }
 # Mutagen session names allow only letters, digits and hyphens.
 name="rb-$(basename "$root" | tr -c 'A-Za-z0-9' '-' | cut -c1-24 | sed 's/-*$//')-$(printf '%s' "$root" | shasum | cut -c1-8)"
-pidfile="$STATE/$name.pid"
-logfile="$STATE/$name.log"
 mkdir -p "$STATE"
 
 remote_docker() {
@@ -58,6 +72,11 @@ agent_install() {
 
 sync_start() {
   agent_install
+  # --ignore-vcs skips only .git directories; a worktree's .git file would sync both ways.
+  if mutagen sync list "$name" >/dev/null 2>&1 \
+    && ! mutagen sync list --long "$name" | grep -qx $'\t\t.git'; then
+    mutagen sync terminate "$name" >/dev/null
+  fi
   if mutagen sync list "$name" >/dev/null 2>&1; then
     mutagen sync resume "$name" >/dev/null
   else
@@ -69,7 +88,7 @@ sync_start() {
     # two-way-resolved: both sides propagate, and the local copy wins any conflict.
     mutagen sync create --name "$name" \
       --sync-mode two-way-resolved \
-      --ignore-vcs \
+      --ignore-vcs --ignore .git \
       --ignore node_modules --ignore .venv --ignore __pycache__ \
       --ignore .pytest_cache --ignore .mypy_cache --ignore .ruff_cache \
       --ignore .moon/cache --ignore .DS_Store \
@@ -106,96 +125,216 @@ for line in sys.stdin:
 print(" ".join(sorted(ports, key=int)))'
 }
 
-tunnel_up() {
-  [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null
-}
-
-tunnel_stop() {
-  local pid
-  if tunnel_up; then
-    pid="$(cat "$pidfile")"
-    pkill -P "$pid" 2>/dev/null || true
-    kill "$pid" 2>/dev/null || true
-  fi
-  rm -f "$pidfile"
-}
-
-# A single ssh dies whenever either Mac sleeps, so keep reopening it; re-reading the
-# ports each time keeps the forwards right after a backend restart.
-tunnel_loop() {
-  set +e
-  local child=""
-  echo $$ > "$pidfile"
-  trap '[ -n "$child" ] && kill "$child" 2>/dev/null; exit 0' TERM INT
-  while :; do
-    local ports args=()
-    ports="$(published_ports 2>/dev/null)"
-    if [ -z "$ports" ]; then
-      sleep 10
-      continue
-    fi
-    for p in $ports; do
-      args+=(-L "$p:localhost:$p")
-    done
-    echo "$(date '+%F %T') connecting: $ports"
-    ssh -N -o ExitOnForwardFailure=yes -o ConnectTimeout=10 \
-      -o ServerAliveInterval=15 -o ServerAliveCountMax=2 \
-      "${args[@]}" "$REMOTE" &
-    child=$!
-    wait "$child"
-    echo "$(date '+%F %T') disconnected (exit $?), retrying"
-    child=""
-    sleep 3
+reverse_ports() {
+  local var ports=""
+  [ -f "$root/fnox.local.toml" ] || return 0
+  for var in $REVERSE_VARS; do
+    ports="$ports $(sed -n "s/^$var *= *{ *default *= *\"\([0-9]*\)\".*/\1/p" "$root/fnox.local.toml")"
   done
+  echo $ports
 }
 
-tunnel_start() {
-  tunnel_stop
-  local ports
+# Prints "ok" instead of relying on exit status, which Tailscale SSH always reports as 0.
+read -r -d '' FORWARDER_SETUP <<'EOF' || true
+label=$1; shift
+dir=$HOME/.local/state/rbackend
+plist=$HOME/Library/LaunchAgents/$label.plist
+domain=gui/$(id -u)
+mkdir -p "$dir/$label" "$HOME/Library/LaunchAgents"
+restart=
+if cmp -s "$dir/rbackend-forward.py.new" "$dir/rbackend-forward.py"; then
+  rm "$dir/rbackend-forward.py.new"
+else
+  mv "$dir/rbackend-forward.py.new" "$dir/rbackend-forward.py"
+  restart=1
+fi
+args=
+for a in /usr/bin/python3 "$dir/rbackend-forward.py" "$dir/$label" "$@"; do
+  args="$args<string>$a</string>"
+done
+want="<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<plist version=\"1.0\"><dict>
+<key>Label</key><string>$label</string>
+<key>ProgramArguments</key><array>$args</array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><true/>
+<key>StandardErrorPath</key><string>$dir/$label.log</string>
+</dict></plist>"
+if [ "$want" != "$(cat "$plist" 2>/dev/null)" ]; then
+  launchctl bootout "$domain/$label" 2>/dev/null && sleep 1
+  printf '%s\n' "$want" > "$plist"
+  launchctl bootstrap "$domain" "$plist"
+elif ! launchctl print "$domain/$label" >/dev/null 2>&1; then
+  launchctl bootstrap "$domain" "$plist"
+elif [ -n "$restart" ]; then
+  launchctl kickstart -k "$domain/$label"
+fi
+launchctl print "$domain/$label" >/dev/null 2>&1 && echo ok
+EOF
+
+on_local() {
+  (cd "$HOME" && bash -c "$1")
+}
+
+on_remote() {
+  ssh "$REMOTE" "$1"
+}
+
+forwarder_ensure() {
+  local on="$1"
+  shift
+  $on "mkdir -p .local/state/rbackend && cat > .local/state/rbackend/rbackend-forward.py.new" < "$FORWARDER"
+  [ "$(printf '%s\n' "$FORWARDER_SETUP" | $on "bash -s -- $*")" = ok ]
+}
+
+forward_start() {
+  local ports reverse self
   ports="$(published_ports)"
-  if [ -z "$ports" ]; then
-    echo "no published ports on $REMOTE for $root"
-    return
+  reverse="$(reverse_ports)"
+  self="$(tailscale ip -4 2>/dev/null | head -1)"
+  [ -n "$self" ] || { echo "rbackend: no Tailscale IPv4 address on this Mac" >&2; exit 1; }
+  forwarder_ensure on_local "$FORWARD_LABEL" "$REMOTE" 127.0.0.1 ::1 \
+    || { echo "rbackend: the local forwarder did not start (log: $STATE/$FORWARD_LABEL.log)" >&2; exit 1; }
+  forwarder_ensure on_remote "$REVERSE_LABEL" "$self" 127.0.0.1 \
+    || { echo "rbackend: the forwarder on $REMOTE did not start (log: ~/.local/state/rbackend/$REVERSE_LABEL.log there)" >&2; exit 1; }
+  echo "$ports" > "$STATE/$FORWARD_LABEL/$name"
+  echo "$reverse" | ssh "$REMOTE" "cat > .local/state/rbackend/$REVERSE_LABEL/$name"
+  echo "localhost -> $REMOTE: ${ports:-none}"
+  echo "$REMOTE -> localhost: ${reverse:-none}"
+}
+
+forward_stop() {
+  rm -f "$STATE/$FORWARD_LABEL/$name"
+  ssh "$REMOTE" "rm -f .local/state/rbackend/$REVERSE_LABEL/$name"
+}
+
+REMOTE_GIT=".local/state/rbackend/git/$name"
+GIT_MIRROR="${RBACKEND_GIT_MIRROR:-Developer/flowbase}"
+LOCK="${RBACKEND_LOCK:-flowbase-perf/with-lock.sh}"
+EXIT_MARKER="__rbackend_exit__="
+PROTO_INSTALLER=".github/actions/setup-moon/install-proto.sh"
+# zsh -lc skips .zshrc, where proto joins PATH; it goes last so Homebrew's mise wins
+# over the project's proto-pinned one, as mise activate makes it locally.
+read -r -d '' PROTO_SETUP <<EOF || true
+export PROTO_HOME=\$HOME/.proto PATH=\$PATH:\$HOME/.proto/shims:\$HOME/.proto/bin
+if [ -f .prototools ]; then
+  if [ -f $PROTO_INSTALLER ] && [ "\$(proto --version 2>/dev/null)" != "proto \$(bash $PROTO_INSTALLER --print-version)" ]; then
+    bash $PROTO_INSTALLER --no-modify-profile --no-modify-path >/dev/null || exit
   fi
-  cd "$root"
-  nohup "$0" _tunnel-loop </dev/null >>"$logfile" 2>&1 &
-  disown
-  echo "forwarding to localhost: $ports (reconnects automatically)"
+  # proto adds the macOS checksums to the lockfile, which would sync back as a change.
+  lock=\$(mktemp) && cp .protolock "\$lock" 2>/dev/null
+  proto install >/dev/null || exit
+  [ -s "\$lock" ] && cp "\$lock" .protolock; rm -f "\$lock"
+fi
+EOF
+PROTO_SETUP="{ $PROTO_SETUP
+}"
+
+remote_git_has_head() {
+  [ "$(ssh "$REMOTE" "git --git-dir='$REMOTE_GIT' cat-file -e '$1^{commit}' 2>/dev/null && echo ok")" = ok ]
+}
+
+# The sync skips .git, so the copy gets its own git dir that borrows objects from a clone.
+git_state_sync() {
+  local head bundle
+  head="$(git -C "$root" rev-parse HEAD)"
+  [ "$(ssh "$REMOTE" "
+    git -C '$GIT_MIRROR' fetch -q origin || exit
+    if [ ! -d '$REMOTE_GIT' ]; then
+      git init -q --bare '$REMOTE_GIT' || exit
+      echo \"\$HOME/$GIT_MIRROR/.git/objects\" > '$REMOTE_GIT/objects/info/alternates'
+    fi
+    git --git-dir='$REMOTE_GIT' config core.bare false &&
+    git --git-dir='$REMOTE_GIT' config core.worktree '$root' &&
+    printf 'gitdir: %s\n' \"\$HOME/$REMOTE_GIT\" > '$root/.git' && echo ok")" = ok ] \
+    || { echo "rbackend: could not prepare git on $REMOTE" >&2; exit 1; }
+
+  if ! remote_git_has_head "$head"; then
+    bundle="$(mktemp -t rbackend-bundle)"
+    git -C "$root" bundle create -q "$bundle" HEAD --not origin/main
+    ssh "$REMOTE" "cat > '$REMOTE_GIT/head.bundle' && git --git-dir='$REMOTE_GIT' fetch -q '$REMOTE_GIT/head.bundle' HEAD" < "$bundle"
+    rm -f "$bundle"
+    remote_git_has_head "$head" || { echo "rbackend: HEAD $head did not reach $REMOTE" >&2; exit 1; }
+  fi
+
+  [ "$(ssh "$REMOTE" "cd '$root' && git update-ref --no-deref HEAD '$head' && git read-tree HEAD && echo ok")" = ok ] \
+    || { echo "rbackend: could not set HEAD on $REMOTE" >&2; exit 1; }
+  if ! git -C "$root" diff --cached --quiet; then
+    [ "$(git -C "$root" diff --cached --binary --full-index | ssh "$REMOTE" "cd '$root' && git apply --cached && echo ok")" = ok ] \
+      || { echo "rbackend: could not stage the staged changes on $REMOTE" >&2; exit 1; }
+  fi
+  ssh "$REMOTE" "cd '$root' && git update-index -q --refresh" >/dev/null || true
+}
+
+# Tailscale SSH always exits 0, so the command's exit code travels as a marker line.
+remote_run() {
+  local label="$1" command="$2" log code script
+  log="$(mktemp -t rbackend-run)"
+  script="cd $(printf %q "$root") && $PROTO_SETUP && mise trust -q . >/dev/null && mise install -q && \$HOME/$LOCK $(printf %q "$label") zsh -lc $(printf %q "$command"); echo $EXIT_MARKER\$?"
+  ssh "$REMOTE" "zsh -lc $(printf %q "$script")" 2>&1 | tee "$log"
+  code="$(sed -n "s/^$EXIT_MARKER//p" "$log" | tail -1)"
+  rm -f "$log"
+  mutagen sync flush "$name" >/dev/null
+  return "${code:-1}"
+}
+
+run_on_remote() {
+  local label="$1" command="$2"
+  sync_start
+  git_state_sync
+  remote_run "$label" "$command"
+}
+
+precommit_on_remote() {
+  local code=0 staged
+  run_on_remote "precommit-$(basename "$root")" "mise exec -- lefthook run pre-commit" || code=$?
+  staged="$(ssh "$REMOTE" "cd '$root' && git diff --cached --name-only")"
+  if [ -n "$staged" ]; then
+    printf '%s\n' "$staged" | (cd "$root" && xargs git add -A --)
+  fi
+  return "$code"
 }
 
 case "${1:-}" in
+  run)
+    shift
+    [ $# -gt 0 ] || usage
+    run_on_remote "run-$(basename "$root")" "$*"
+    ;;
+  precommit)
+    precommit_on_remote
+    ;;
   up)
     sync_start
     (cd "$root" && DOCKER_HOST="ssh://$REMOTE" $UP_CMD)
-    tunnel_start
+    forward_start
     ;;
   down)
-    tunnel_stop
+    forward_stop
     (cd "$root" && DOCKER_HOST="ssh://$REMOTE" $DOWN_CMD) || true
     sync_stop
     ;;
   status)
     mutagen sync list "$name" 2>/dev/null | grep -E 'Name|Status|Conflicts' || echo "sync: not running"
-    ports="$(published_ports)"
-    first="${ports%% *}"
-    if ! tunnel_up; then
-      echo "tunnels: down (run rbackend tunnel)"
-    elif [ -n "$first" ] && nc -z -G 2 localhost "$first" 2>/dev/null; then
-      echo "tunnels: connected"
+    forwarded="$(cat "$STATE/$FORWARD_LABEL/$name" 2>/dev/null || true)"
+    first="${forwarded%% *}"
+    if [ -z "$forwarded" ]; then
+      echo "forwards: off (run rbackend forward)"
+    elif ! launchctl print "gui/$(id -u)/$FORWARD_LABEL" >/dev/null 2>&1; then
+      echo "forwards: agent not loaded (run rbackend forward)"
+    elif nc -z -G 2 localhost "$first" 2>/dev/null; then
+      echo "forwards: up ($forwarded)"
     else
-      echo "tunnels: reconnecting (log: $logfile)"
+      echo "forwards: $REMOTE not answering on $first (log: $STATE/$FORWARD_LABEL.log)"
     fi
-    echo "published on $REMOTE: $ports"
+    echo "published on $REMOTE: $(published_ports)"
     ;;
-  tunnel)
-    tunnel_start
-    ;;
-  _tunnel-loop)
-    tunnel_loop
+  forward | tunnel)
+    forward_start
     ;;
   archive)
     shift
-    tunnel_stop
+    forward_stop
     sync_stop
     if [ $# -gt 0 ]; then
       (cd "$root" && DOCKER_HOST="ssh://$REMOTE" "$@")
