@@ -125,6 +125,11 @@ for line in sys.stdin:
 print(" ".join(sorted(ports, key=int)))'
 }
 
+has_containers() {
+  remote_docker ps -a --format '{{.Label "com.docker.compose.project.working_dir"}}' \
+    | grep -qE "^$(printf '%s' "$root" | sed 's/[.[\*^$/]/\\&/g')(/|$)"
+}
+
 reverse_ports() {
   local var ports=""
   [ -f "$root/fnox.local.toml" ] || return 0
@@ -236,7 +241,7 @@ remote_git_has_head() {
 
 # The sync skips .git, so the copy gets its own git dir that borrows objects from a clone.
 git_state_sync() {
-  local head bundle
+  local head bundle main
   head="$(git -C "$root" rev-parse HEAD)"
   [ "$(ssh "$REMOTE" "
     git -C '$GIT_MIRROR' fetch -q origin || exit
@@ -259,6 +264,12 @@ git_state_sync() {
 
   [ "$(ssh "$REMOTE" "cd '$root' && git update-ref --no-deref HEAD '$head' && git read-tree HEAD && echo ok")" = ok ] \
     || { echo "rbackend: could not set HEAD on $REMOTE" >&2; exit 1; }
+  # Checks diff against origin/main, so it must match this checkout's, not the clone's newer one.
+  main="$(git -C "$root" rev-parse -q --verify origin/main || true)"
+  if [ -n "$main" ]; then
+    [ "$(ssh "$REMOTE" "git --git-dir='$REMOTE_GIT' update-ref refs/remotes/origin/main '$main' && echo ok")" = ok ] \
+      || { echo "rbackend: could not set origin/main on $REMOTE" >&2; exit 1; }
+  fi
   if ! git -C "$root" diff --cached --quiet; then
     [ "$(git -C "$root" diff --cached --binary --full-index | ssh "$REMOTE" "cd '$root' && git apply --cached && echo ok")" = ok ] \
       || { echo "rbackend: could not stage the staged changes on $REMOTE" >&2; exit 1; }
@@ -334,6 +345,11 @@ case "${1:-}" in
     ;;
   archive)
     shift
+    # The backend is shared with the dev server; deleting its copy breaks it mid-use.
+    if [ $# -eq 0 ] && has_containers; then
+      echo "rbackend: this worktree's backend still has containers on $REMOTE; run 'rbackend down' first, or pass the command that removes them" >&2
+      exit 1
+    fi
     forward_stop
     sync_stop
     if [ $# -gt 0 ]; then
