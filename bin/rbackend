@@ -74,7 +74,8 @@ sync_start() {
   agent_install
   # --ignore-vcs skips only .git directories; a worktree's .git file would sync both ways.
   if mutagen sync list "$name" >/dev/null 2>&1 \
-    && ! mutagen sync list --long "$name" | grep -qx $'\t\t.git'; then
+    && ! { mutagen sync list --long "$name" | grep -qx $'\t\t.git' \
+      && mutagen sync list --long "$name" | grep -qx $'\t\t/fnox.local.toml'; }; then
     mutagen sync terminate "$name" >/dev/null
   fi
   if mutagen sync list "$name" >/dev/null 2>&1; then
@@ -88,7 +89,7 @@ sync_start() {
     # two-way-resolved: both sides propagate, and the local copy wins any conflict.
     mutagen sync create --name "$name" \
       --sync-mode two-way-resolved \
-      --ignore-vcs --ignore .git \
+      --ignore-vcs --ignore .git --ignore /fnox.local.toml \
       --ignore node_modules --ignore .venv --ignore __pycache__ \
       --ignore .pytest_cache --ignore .mypy_cache --ignore .ruff_cache \
       --ignore .moon/cache --ignore .DS_Store \
@@ -96,6 +97,51 @@ sync_start() {
   fi
   echo "syncing $root to $REMOTE..."
   mutagen sync flush "$name"
+  local_config_push
+}
+
+# A worktree whose frontend uses the root checkout's backend has the root's backend
+# ports in fnox.local.toml, so e2e on $REMOTE would run against (and reset) the root's
+# database. The copy there gets the worktree's own ports in its top-level secrets, which
+# every fnox profile inherits, so the build, the backend and Playwright all agree.
+local_config_push() {
+  [ -f "$root/fnox.local.toml" ] || return 0
+  local main_root config
+  main_root="$(git -C "$root" worktree list --porcelain | sed -n '1s/^worktree //p')"
+  config="$(mktemp -t rbackend-fnox)"
+  python3 - "$root" "$main_root" > "$config" <<'EOF'
+import json, re, sys
+from pathlib import Path
+
+
+def with_own_ports(text, root, main_root):
+    try:
+        registry = json.loads(Path(main_root, ".cache/flowbase/worktree-ports.json").read_text())
+        own, main = registry[root]["slots"], registry[main_root]["slots"]
+    except (OSError, KeyError, ValueError):
+        return text
+
+    line = re.compile(r'^(\w+) = \{ default = "(.*)" \}$', re.M)
+    values = dict(line.findall(text))
+    host = values.get("VITE_FRONTEND_HOST")
+    used = {int(p) for v in values.values() for p in re.findall(r"\b(\d{4,5})\b", v)}
+    swap = {main[s]: own[s] for s in own if s in main and main[s] != own[s] and main[s] in used and own[s] not in used}
+    if not swap or not host:
+        return text
+
+    def own_value(value):
+        value = re.sub(r"//[^/:\"]+:(\d+)", lambda m: f"//{host}:{m[1]}" if int(m[1]) in swap else m[0], value)
+        return re.sub(r"\b(\d{4,5})\b", lambda m: str(swap.get(int(m[1]), m[1])), value)
+
+    return line.sub(lambda m: f'{m[1]} = {{ default = "{own_value(m[2])}" }}', text)
+
+
+root, main_root = sys.argv[1], sys.argv[2]
+print(with_own_ports(Path(root, "fnox.local.toml").read_text(), root, main_root), end="")
+EOF
+  [ "$(ssh "$REMOTE" "cat > '$root/fnox.local.toml' && echo ok" < "$config")" = ok ] \
+    || { rm -f "$config"; echo "rbackend: could not copy fnox.local.toml to $REMOTE" >&2; exit 1; }
+  rm -f "$config"
 }
 
 sync_stop() {
