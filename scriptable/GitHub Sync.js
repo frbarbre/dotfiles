@@ -1,8 +1,11 @@
 const API = "https://api.github.com/repos/frbarbre/dotfiles/contents/scriptable"
+const INTERVAL = 30 * 60 * 1000
 const fm = FileManager.local()
 const dir = module.filename.replace(/\/[^/]+$/, "")
+const stamp = fm.joinPath(fm.cacheDirectory(), "github-sync-last")
 
-async function sync() {
+async function sync({ force = false } = {}) {
+  if (!force && fm.fileExists(stamp) && Date.now() - Number(fm.readString(stamp)) < INTERVAL) return null
   const req = new Request(API)
   req.headers = { Accept: "application/vnd.github+json" }
   const files = await req.loadJSON()
@@ -16,40 +19,25 @@ async function sync() {
     fm.writeString(fm.joinPath(dir, f.name), code)
     names.push(f.name.replace(/\.js$/, ""))
   }
+  fm.writeString(stamp, String(Date.now()))
   return names
 }
 
-let names = []
-let status
-try {
-  names = await sync()
-  status = `Synced ${names.length} scripts`
-} catch (e) {
-  status = `Sync failed: ${e.message}`
-}
+module.exports = { sync }
 
-if (config.runsInWidget) {
-  const w = new ListWidget()
-  w.backgroundColor = new Color("#1C1C1E")
-  const title = w.addText("GitHub Sync")
-  title.font = Font.boldSystemFont(13)
-  title.textColor = Color.white()
-  w.addSpacer(4)
-  const s = w.addText(status)
-  s.font = Font.systemFont(11)
-  s.textColor = new Color("#8E8E93")
-  const df = new DateFormatter()
-  df.useShortTimeStyle()
-  const t = w.addText(df.string(new Date()))
-  t.font = Font.systemFont(9)
-  t.textColor = new Color("#8E8E93")
-  w.refreshAfterDate = new Date(Date.now() + 30 * 60 * 1000)
-  Script.setWidget(w)
-} else {
-  const a = new Alert()
-  a.title = status
-  a.message = names.join("\n")
-  a.addAction("OK")
-  await a.present()
+if (Script.name() === "GitHub Sync") {
+  ;(async () => {
+    const a = new Alert()
+    try {
+      const names = await sync({ force: true })
+      a.title = `Synced ${names.length} scripts`
+      a.message = names.join("\n")
+    } catch (e) {
+      a.title = "Sync failed"
+      a.message = e.message
+    }
+    a.addAction("OK")
+    await a.present()
+    Script.complete()
+  })()
 }
-Script.complete()

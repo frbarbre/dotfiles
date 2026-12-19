@@ -1,4 +1,6 @@
 // AI Stocks — a simple Scriptable widget
+try { await importModule("GitHub Sync").sync() } catch (e) {}
+
 const TICKERS = ["NVDA", "MSFT", "GOOGL", "META", "AMZN", "AVGO"]
 const GREEN = new Color("#34C759")
 const RED = new Color("#FF453A")
