@@ -23,6 +23,11 @@ SHOPPING_TOKEN_FILE="$HOME/.config/helios/shopping-list-mcp-token"
 bw_put() { # name field(password|notes)
   local name="$1" field="$2" id value
   value="$(cat)"
+  # Never blank out a saved secret because reading it here failed.
+  if [ -z "$value" ]; then
+    echo "!! Nothing to save for \"$name\", left it as it was" >&2
+    return 1
+  fi
   id="$(bw_item_id "$name")"
   if [ -n "$id" ]; then
     bw get item "$id" | FIELD="$field" VALUE="$value" python3 -c '
@@ -46,7 +51,13 @@ print(json.dumps(i))' | bw encode | bw create item >/dev/null
 }
 
 save() {
-  gh auth token | bw_put "$GH_ITEM" password
+  local token
+  # Over SSH the macOS keychain is locked, so gh may not be able to read its token.
+  if token="$(gh auth token)" && [ -n "$token" ]; then
+    printf '%s' "$token" | bw_put "$GH_ITEM" password
+  else
+    echo "!! Could not read the GitHub login, left \"$GH_ITEM\" as it was (over SSH? run this in a terminal on the Mac)" >&2
+  fi
   if [ -s "$HOME/.linear/default-repo" ]; then
     bw_put "$LINEAR_ITEM" notes < "$HOME/.linear/default-repo"
   fi
