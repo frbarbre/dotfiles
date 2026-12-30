@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Everything on a new Mac that needs a secret, behind one Bitwarden unlock.
-#   ./secrets.sh save      store this Mac's GitHub login, Linear repo path and Backstage MCP token
-#                          in Bitwarden
-#   ./secrets.sh restore   log in to GitHub, write ~/.linear/default-repo and the Backstage MCP
-#                          token, join Tailscale, restore Raycast and Orca
+#   ./secrets.sh save      store this Mac's GitHub login, Linear repo path and the MCP tokens
+#                          (Backstage, Shopping List) in Bitwarden
+#   ./secrets.sh restore   log in to GitHub, write ~/.linear/default-repo and the MCP
+#                          tokens, join Tailscale, restore Raycast and Orca
 set -euo pipefail
 DOT="$(cd "$(dirname "$0")" && pwd)"
 . "$DOT/lib/bw.sh"
@@ -14,6 +14,9 @@ TAILSCALE_ITEM="Tailscale Auth Key"
 BACKSTAGE_ITEM="Backstage MCP Token"
 # Read by the helios plugin's headersHelper (claude/plugins/helios/bin/backstage-headers).
 BACKSTAGE_TOKEN_FILE="$HOME/.config/helios/backstage-mcp-token"
+SHOPPING_ITEM="Shopping List MCP Token"
+# Likewise, by claude/plugins/helios/bin/shopping-list-headers.
+SHOPPING_TOKEN_FILE="$HOME/.config/helios/shopping-list-mcp-token"
 
 # Create or overwrite a login item's password, or a secure note's notes.
 # The secret comes in on stdin so it never shows up in the process list.
@@ -50,6 +53,9 @@ save() {
   if [ -s "$BACKSTAGE_TOKEN_FILE" ]; then
     bw_put "$BACKSTAGE_ITEM" password < "$BACKSTAGE_TOKEN_FILE"
   fi
+  if [ -s "$SHOPPING_TOKEN_FILE" ]; then
+    bw_put "$SHOPPING_ITEM" password < "$SHOPPING_TOKEN_FILE"
+  fi
 }
 
 restore() {
@@ -80,6 +86,15 @@ restore() {
     echo "wrote $BACKSTAGE_TOKEN_FILE"
   else
     echo "!! No \"$BACKSTAGE_ITEM\" in Bitwarden: run ./secrets.sh save on a Mac that has $BACKSTAGE_TOKEN_FILE"
+  fi
+
+  id="$(bw_item_id "$SHOPPING_ITEM")"
+  if [ -n "$id" ]; then
+    mkdir -p "$(dirname "$SHOPPING_TOKEN_FILE")"
+    (umask 077 && bw get password "$id" > "$SHOPPING_TOKEN_FILE")
+    echo "wrote $SHOPPING_TOKEN_FILE"
+  else
+    echo "!! No \"$SHOPPING_ITEM\" in Bitwarden: run ./secrets.sh save on a Mac that has $SHOPPING_TOKEN_FILE"
   fi
 
   id="$(bw_item_id "$TAILSCALE_ITEM")"

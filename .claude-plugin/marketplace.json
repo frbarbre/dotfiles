@@ -6,7 +6,7 @@
     {
       "name": "helios",
       "source": "./claude/plugins/helios",
-      "description": "MCP servers for the Helios homelab: Backstage's catalog and scaffolder."
+      "description": "MCP servers for the Helios homelab: Backstage's catalog and scaffolder, and the Shopping List app."
     }
   ]
 }
