@@ -56,6 +56,16 @@ fb-preview() {
   mise run frontend-build && mise exec -- fnox exec -- pnpm --filter frontend preview --strictPort false
 }
 
+# The token stays out of the environment so only bws sees it.
+bws() {
+  local f="$HOME/.config/helios/bws-access-token"
+  if [[ -z $BWS_ACCESS_TOKEN && -r $f ]]; then
+    BWS_ACCESS_TOKEN="$(<$f)" command bws "$@"
+  else
+    command bws "$@"
+  fi
+}
+
 killport() {
   local pids=$(lsof -ti:"$1")
   if [[ -z $pids ]]; then

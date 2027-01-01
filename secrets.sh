@@ -2,8 +2,9 @@
 # Everything on a new Mac that needs a secret, behind one Bitwarden unlock.
 #   ./secrets.sh save      store this Mac's GitHub login, Linear repo path and the MCP tokens
 #                          (Backstage, Shopping List) in Bitwarden
-#   ./secrets.sh restore   log in to GitHub, write ~/.linear/default-repo and the MCP
-#                          tokens, join Tailscale, restore Raycast and Orca
+#   ./secrets.sh restore   log in to GitHub, write ~/.linear/default-repo, the MCP tokens and
+#                          the bws token, join Tailscale, restore Raycast and Orca
+#   ./secrets.sh restore-bws   write only the bws token
 set -euo pipefail
 DOT="$(cd "$(dirname "$0")" && pwd)"
 . "$DOT/lib/bw.sh"
@@ -17,6 +18,9 @@ BACKSTAGE_TOKEN_FILE="$HOME/.config/helios/backstage-mcp-token"
 SHOPPING_ITEM="Shopping List MCP Token"
 # Likewise, by claude/plugins/helios/bin/shopping-list-headers.
 SHOPPING_TOKEN_FILE="$HOME/.config/helios/shopping-list-mcp-token"
+BWS_ITEM="bws_dotfiles_access_token"
+# Read by the bws function in zsh/.zshrc.
+BWS_TOKEN_FILE="$HOME/.config/helios/bws-access-token"
 
 # Create or overwrite a login item's password, or a secure note's notes.
 # The secret comes in on stdin so it never shows up in the process list.
@@ -69,6 +73,23 @@ save() {
   fi
 }
 
+restore_bws() {
+  local id token
+  id="$(bw_item_id "$BWS_ITEM")"
+  if [ -z "$id" ]; then
+    echo "!! No \"$BWS_ITEM\" in Bitwarden: create a machine account access token and save it under that name" >&2
+    return 1
+  fi
+  token="$(bw get password "$id" 2>/dev/null || bw get notes "$id" 2>/dev/null || true)"
+  if [ -z "$token" ]; then
+    echo "!! \"$BWS_ITEM\" has no password or notes, left $BWS_TOKEN_FILE as it was" >&2
+    return 1
+  fi
+  mkdir -p "$(dirname "$BWS_TOKEN_FILE")"
+  (umask 077 && printf '%s' "$token" > "$BWS_TOKEN_FILE")
+  echo "wrote $BWS_TOKEN_FILE"
+}
+
 restore() {
   local id tmp
 
@@ -108,6 +129,8 @@ restore() {
     echo "!! No \"$SHOPPING_ITEM\" in Bitwarden: run ./secrets.sh save on a Mac that has $SHOPPING_TOKEN_FILE"
   fi
 
+  restore_bws || true
+
   id="$(bw_item_id "$TAILSCALE_ITEM")"
   if [ -n "$id" ]; then
     tmp="$(mktemp)"
@@ -126,6 +149,7 @@ bw_unlock
 case "${1:-}" in
   save) save ;;
   restore) restore ;;
-  *) echo "usage: $0 save|restore" >&2; exit 1 ;;
+  restore-bws) restore_bws ;;
+  *) echo "usage: $0 save|restore|restore-bws" >&2; exit 1 ;;
 esac
 bw_done
